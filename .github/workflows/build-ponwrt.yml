@@ -347,16 +347,16 @@ jobs:
           cd "$CACHE_ROOT"
           PREFIX="${{ steps.cache-key.outputs.prefix }}"
 
-          if ! gh release view "$CACHE_RELEASE" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+          if ! gh release view "$CACHE_RELEASE" --repo ratulation11233/PonWrt-FCM-builder >/dev/null 2>&1; then
             echo "restored=false" >> "$GITHUB_OUTPUT"
             echo "Release $CACHE_RELEASE 还不存在（首次运行），走真编译"
             exit 0
           fi
 
           # 该前缀下最新的一份；没有就认命
-          ASSET=$(gh release view "$CACHE_RELEASE" --repo "$GITHUB_REPOSITORY" \
+          ASSET=$(gh release view "$CACHE_RELEASE" --repo ratulation11233/PonWrt-FCM-builder \
                     --json assets -q '.assets[] | "\(.createdAt) \(.name)"' 2>/dev/null \
-                  | grep " ${PREFIX}-" | sort -r | head -1 | awk '{print $2}')
+                  | awk -v p="${PREFIX}-" 'index($2, p) == 1' | sort -r | head -1 | awk '{print $2}')
 
           if [ -z "$ASSET" ]; then
             echo "restored=false" >> "$GITHUB_OUTPUT"
@@ -367,7 +367,7 @@ jobs:
           echo "从 Release 取备份: $ASSET"
           which unzstd >/dev/null 2>&1 || sudo -E apt-get -yqq install zstd >/dev/null 2>&1 || true
 
-          if ! gh release download "$CACHE_RELEASE" --repo "$GITHUB_REPOSITORY" -p "$ASSET" -D .; then
+          if ! gh release download "$CACHE_RELEASE" --repo ratulation11233/PonWrt-FCM-builder -p "$ASSET" -D .; then
             echo "restored=false" >> "$GITHUB_OUTPUT"
             echo "::warning::下载 $ASSET 失败"
             exit 0
@@ -1365,6 +1365,31 @@ jobs:
 
       # 独立成步、条件写 failure()：只在 if 里写 `steps.x.outcome == 'failure'` 会被
       # 隐式加上 success()，编译一失败本步直接 skipped —— 日志、注解、Summary 全丢。
+      - name: Verify custom binaries in rootfs
+        if: success() && env.BUILD_SCOPE != 'toolchain-only'
+        run: |
+          cd "$BUILD_ROOT/openwrt"
+          EXPECT_POND_MD5=473c7c981e42542d67ecd6c73eba5557
+          FOUND=0
+          for d in $(find build_dir -maxdepth 3 -type d -name 'root-*' 2>/dev/null); do
+            [ -f "$d/usr/sbin/airoha-pond" ] || continue
+            FOUND=1
+            echo "检查 rootfs: $d"
+            PMD5=$(md5sum "$d/usr/sbin/airoha-pond" | awk '{print $1}')
+            echo "  airoha-pond md5 = $PMD5"
+            if [ "$PMD5" != "$EXPECT_POND_MD5" ]; then
+              echo "::error::$d 里的 airoha-pond 不是补丁版 (md5=$PMD5)"
+              exit 1
+            fi
+            [ -x "$d/usr/bin/fakehttp" ] || { echo "::error::$d 缺可执行 fakehttp"; exit 1; }
+            [ -x "$d/usr/bin/fakesip" ] || { echo "::error::$d 缺可执行 fakesip"; exit 1; }
+            [ -x "$d/etc/init.d/fakeqos" ] || { echo "::error::$d 缺可执行 init.d/fakeqos"; exit 1; }
+            echo "  fakehttp / fakesip / init.d/fakeqos 均已就位"
+          done
+          if [ "$FOUND" != "1" ]; then
+            echo "::warning::未找到 root-* 目录，跳过 rootfs 二进制核对"
+          fi
+
       - name: Report build failure
         if: failure()
         continue-on-error: true
